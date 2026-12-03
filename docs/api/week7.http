@@ -1,0 +1,68 @@
+### Tuần 7: request mẫu cho pricing-service
+### Host: qua gateway cổng 8080 với token HOST. Báo giá: POST qua gateway với token bất kỳ đã đăng nhập; GET báo giá cần ADMIN hoặc SERVICE.
+@auth = http://localhost:8081
+@gateway = http://localhost:8080
+@pricing = http://localhost:8087
+@roomTypeId = 00000000-0000-0000-0000-000000000001
+
+### 1. Đăng nhập host (chủ loại phòng)
+POST {{auth}}/api/v1/auth/login
+Content-Type: application/json
+
+{ "email": "host.inv@example.com", "password": "Passw0rd!2026" }
+
+> {% client.global.set("hostToken", response.body.accessToken); %}
+
+### 2. Xem các rate plan của loại phòng (có sẵn một plan mặc định)
+GET {{gateway}}/api/v1/host/pricing/room-types/{{roomTypeId}}/rate-plans
+Authorization: Bearer {{hostToken}}
+
+> {% client.global.set("ratePlanId", response.body[0].id); %}
+
+### 3. Thêm rate plan "Không hoàn tiền" giá rẻ hơn
+POST {{gateway}}/api/v1/host/pricing/room-types/{{roomTypeId}}/rate-plans
+Authorization: Bearer {{hostToken}}
+Content-Type: application/json
+
+{ "name": "Khong hoan tien", "baseAmountMinor": 800000, "cancellationPolicy": "NON_REFUNDABLE" }
+
+### 4. Đặt giá riêng cho các đêm 24, 25, 26/12 (to = 27/12 không tính)
+PUT {{gateway}}/api/v1/host/pricing/rate-plans/{{ratePlanId}}/daily-rates
+Authorization: Bearer {{hostToken}}
+Content-Type: application/json
+
+{ "from": "2026-12-24", "to": "2026-12-27", "amountMinor": 1500000 }
+
+### 5. Quy tắc mùa Noel +50% (ưu tiên 10)
+POST {{gateway}}/api/v1/host/pricing/rate-plans/{{ratePlanId}}/rules
+Authorization: Bearer {{hostToken}}
+Content-Type: application/json
+
+{ "type": "SEASON", "priority": 10, "percentBasisPoints": 5000, "validFrom": "2026-12-24", "validTo": "2026-12-26" }
+
+### 6. Quy tắc cuối tuần +20% (ưu tiên 20)
+POST {{gateway}}/api/v1/host/pricing/rate-plans/{{ratePlanId}}/rules
+Authorization: Bearer {{hostToken}}
+Content-Type: application/json
+
+{ "type": "WEEKEND", "priority": 20, "percentBasisPoints": 2000 }
+
+### 7. Quy tắc ở từ 7 đêm giảm 10% (ưu tiên 30)
+POST {{gateway}}/api/v1/host/pricing/rate-plans/{{ratePlanId}}/rules
+Authorization: Bearer {{hostToken}}
+Content-Type: application/json
+
+{ "type": "LONG_STAY", "priority": 30, "percentBasisPoints": 1000, "minNights": 7 }
+
+### 8. Xin báo giá (token bất kỳ đã đăng nhập). Phản hồi có quoteId
+POST {{gateway}}/api/v1/pricing/quotes
+Authorization: Bearer {{hostToken}}
+Content-Type: application/json
+
+{ "roomTypeId": "{{roomTypeId}}", "checkIn": "2026-12-24", "checkOut": "2026-12-27", "rooms": 1, "guests": 2 }
+
+> {% client.global.set("quoteId", response.body.quoteId); %}
+
+### 9. Đọc lại báo giá đã chốt (chỉ ADMIN hoặc SERVICE; gọi thẳng cổng 8087 trong mạng nội bộ)
+GET {{pricing}}/api/v1/pricing/quotes/{{quoteId}}
+Authorization: Bearer {{adminToken}}

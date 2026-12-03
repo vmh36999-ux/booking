@@ -9,8 +9,8 @@ spring:
     timeout-per-shutdown-phase: 20s
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/pricing_db
-    username: ${DB_USER:platform}
-    password: ${DB_PASSWORD:platform}
+    username: platform
+    password: platform
     hikari:
       maximum-pool-size: 10
   jpa:
@@ -56,3 +56,18 @@ management:
 app:
   security:
     permit-all: false
+  pricing:
+    quote-ttl: 15m                    # báo giá có hiệu lực bao lâu
+    tax-basis-points: 1000            # thuế 10% (1000 basis points = 10%)
+    service-fee-basis-points: 500     # phí dịch vụ 5%
+    max-nights: 30                    # một báo giá tối đa bao nhiêu đêm
+    price-changed:
+      enabled: true                   # false = tắt job phát sự kiện PriceChanged
+      interval: PT5S                  # gom các thay đổi giá trong 5 giây thành MỘT sự kiện cho mỗi khách sạn
+      batch-size: 100
+  outbox:
+    enabled: true                     # bật outbox dùng chung (common-lib)
+    poll-interval-ms: 400
+    batch-size: 50
+    publisher:
+      enabled: true                   # false = chỉ ghi outbox, không gửi lên Kafka
