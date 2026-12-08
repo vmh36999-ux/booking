@@ -1,0 +1,29 @@
+{
+    "settings": {
+        "number_of_shards": 1,
+        "number_of_replicas": 0,
+        "index": {
+            "gc_deletes": "10m"
+        }
+    },
+    "mappings": {
+        "dynamic": "strict",
+        "properties": {
+            "price_from": {
+                "type": "long"
+            },
+            "currency": {
+                "type": "keyword"
+            },
+            "price_version": {
+                "type": "long"
+            },
+            "rating": {
+                "type": "float"
+            },
+            "review_count": {
+                "type": "integer"
+            }
+        }
+    }
+}
