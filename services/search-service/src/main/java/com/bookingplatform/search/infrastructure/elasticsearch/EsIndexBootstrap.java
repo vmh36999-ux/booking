@@ -42,8 +42,10 @@ public class EsIndexBootstrap {
         }
         if (indicesOf(properties.writeAlias()).isEmpty()) {
             http.require(http.send(HttpMethod.POST, "/_aliases",
-                    Map.of("actions", List.of(Map.of("add", Map.of("index", index, "alias", properties.readAlias()))))),
-                    "attaching read alias");
+                    Map.of("actions", List.of(Map.of("add", Map.of(
+                            "index", index,
+                            "alias", properties.writeAlias()))))),
+                    "attaching write alias");
         }
         EsHttp.Response signals = http.send(HttpMethod.PUT, "/" + properties.signalsIndex(),
                 resource("elasticsearch/signals-index.json"));
