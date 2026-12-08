@@ -1,0 +1,87 @@
+{
+    "settings": {
+        "number_of_shards": 1,
+        "number_of_replicas": 0,
+        "index": {
+            "gc_deletes": "10m"
+        },
+        "analysis": {
+            "analyzer": {
+                "vi_text": {
+                    "type": "custom",
+                    "tokenizer": "standard",
+                    "filter": [
+                        "lowercase",
+                        "asciifolding"
+                    ]
+                }
+            }
+        }
+    },
+    "mappings": {
+        "dynamic": "strict",
+        "properties": {
+            "name": {
+                "type": "text",
+                "analyzer": "vi_text",
+                "fields": {
+                    "keyword": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                    }
+                }
+            },
+            "description": {
+                "type": "text",
+                "analyzer": "vi_text"
+            },
+            "city": {
+                "type": "text",
+                "analyzer": "vi_text",
+                "fields": {
+                    "keyword": {
+                        "type": "keyword",
+                        "ignore_above": 128
+                    }
+                }
+            },
+            "country": {
+                "type": "keyword"
+            },
+            "address": {
+                "type": "text",
+                "analyzer": "vi_text"
+            },
+            "location": {
+                "type": "geo_point"
+            },
+            "amenities": {
+                "type": "keyword"
+            },
+            "price_from": {
+                "type": "long"
+            },
+            "currency": {
+                "type": "keyword"
+            },
+            "rating": {
+                "type": "float"
+            },
+            "review_count": {
+                "type": "integer"
+            },
+            "max_guests": {
+                "type": "integer"
+            },
+            "host_id": {
+                "type": "keyword"
+            },
+            "price_version": {
+                "type": "long"
+            },
+            "indexed_at": {
+                "type": "date"
+            }
+        }
+    }
+}

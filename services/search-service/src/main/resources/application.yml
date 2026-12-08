@@ -11,8 +11,6 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
-  elasticsearch:
-    uris: ${ES_URI:http://localhost:9200}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
     producer:
@@ -46,6 +44,12 @@ management:
 app:
   security:
     permit-all: false
+  search:
+    elasticsearch-uri: ${ES_URI:http://localhost:9200}   # địa chỉ Elasticsearch
+    read-alias: properties            # alias để TÌM KIẾM; luôn trỏ vào đúng MỘT index
+    write-alias: properties_write     # alias để GHI; khi reindex tạm trỏ vào hai index (ghi kép)
+    signals-index: property_signals   # index nhỏ giữ "tín hiệu" của khách sạn (giá, sau này là đánh giá)
+    write-targets-ttl: PT2S           # nhớ danh sách index đang ghi trong 2 giây
   clients:
     inventory-url: ${INVENTORY_URL:http://localhost:8086}
     pricing-url: ${PRICING_URL:http://localhost:8087}

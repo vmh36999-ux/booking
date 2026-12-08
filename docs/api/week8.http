@@ -1,0 +1,42 @@
+### Tuần 8: request mẫu cho công cụ quản trị index của search-service
+### Gọi TRỰC TIẾP cổng 8085 với token ADMIN (không đi qua gateway). Elasticsearch ở cổng 9200.
+@auth = http://localhost:8081
+@search = http://localhost:8085
+@es = http://localhost:9200
+
+### 1. Đăng nhập admin (lưu token)
+POST {{auth}}/api/v1/auth/login
+Content-Type: application/json
+
+{ "email": "admin.inv@example.com", "password": "Passw0rd!2026" }
+
+> {% client.global.set("adminToken", response.body.accessToken); %}
+
+### 2. Xem index: alias đang trỏ vào index nào, có bao nhiêu tài liệu
+GET {{search}}/api/v1/admin/search/index
+Authorization: Bearer {{adminToken}}
+
+### 3. Tìm khách sạn (gõ không dấu cũng ra tên có dấu)
+GET {{search}}/api/v1/admin/search/properties?q=da nang&size=5
+Authorization: Bearer {{adminToken}}
+
+### 4. Lọc theo thành phố
+GET {{search}}/api/v1/admin/search/properties?q=hotel&city=Hue&size=5
+Authorization: Bearer {{adminToken}}
+
+### 5. Xem một khách sạn trong index (thay id bằng id thật)
+GET {{search}}/api/v1/admin/search/properties/00000000-0000-0000-0000-000000000001
+Authorization: Bearer {{adminToken}}
+
+### 6. Reindex không downtime (properties_v1 sang properties_v2...)
+POST {{search}}/api/v1/admin/search/reindex
+Authorization: Bearer {{adminToken}}
+
+### 7. Gọi thẳng Elasticsearch: đếm tài liệu
+GET {{es}}/properties/_count
+
+### 8. Gọi thẳng Elasticsearch: các index và dung lượng
+GET {{es}}/_cat/indices?v
+
+### 9. Gọi thẳng Elasticsearch: xem mapping
+GET {{es}}/properties/_mapping
