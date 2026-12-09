@@ -1,6 +1,9 @@
 package com.bookingplatform.search.domain.port;
 
 import com.bookingplatform.search.domain.model.PriceSignal;
+import com.bookingplatform.search.domain.model.PriceSignalEntry;
+
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -19,4 +22,9 @@ public interface SignalStore {
      * hơn hoặc trùng (bỏ qua).
      */
     boolean savePrice(UUID propertyId, PriceSignal price);
+
+    /**
+     * Đọc toàn bộ giá mới nhất từ một PIT snapshot.
+     */
+    List<PriceSignalEntry> findAllPrices();
 }

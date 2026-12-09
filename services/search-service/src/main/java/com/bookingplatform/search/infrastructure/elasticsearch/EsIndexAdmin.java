@@ -1,11 +1,15 @@
+
 package com.bookingplatform.search.infrastructure.elasticsearch;
 
 import com.bookingplatform.search.config.SearchProperties;
 import com.bookingplatform.search.domain.exception.IndexUnavailableException;
 import com.bookingplatform.search.domain.exception.ReindexInProgressException;
 import com.bookingplatform.search.domain.model.IndexInfo;
+import com.bookingplatform.search.domain.model.PriceSignal;
+import com.bookingplatform.search.domain.model.PriceSignalEntry;
 import com.bookingplatform.search.domain.model.ReindexResult;
 import com.bookingplatform.search.domain.port.IndexAdmin;
+import com.bookingplatform.search.domain.port.SignalStore;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -15,169 +19,307 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Component;
 
-/**
- * Công cụ quản trị index. Quan trọng nhất: reindex KHÔNG DOWNTIME.
- *
- * Các bước (alias "properties" luôn trỏ vào đúng một index, nên truy vấn không
- * bao giờ thấy index trống hay dở dang):
- * 1. Tạo index mới properties_v(N+1) theo mapping hiện tại.
- * 2. Cho alias GHI trỏ vào cả index cũ và mới: từ giờ mọi thay đổi (đăng, sửa,
- * gỡ, đổi giá) được ghi vào CẢ HAI.
- * 3. Chép toàn bộ dữ liệu từ index cũ sang index mới (_reindex). Dùng phiên bản
- * bên ngoài nên không ghi đè bản mới hơn.
- * 4. Đổi alias ĐỌC từ index cũ sang index mới trong MỘT thao tác nguyên tử.
- * 5. Bỏ index cũ khỏi alias GHI, rồi xóa index cũ.
- */
 @Component
 public class EsIndexAdmin implements IndexAdmin {
 
-    private static final Logger log = LoggerFactory.getLogger(EsIndexAdmin.class);
-    private static final Pattern VERSIONED = Pattern.compile("^(.*)_v(\\d+)$");
+        private static final Logger log = LoggerFactory.getLogger(EsIndexAdmin.class);
+        private static final Pattern VERSIONED = Pattern.compile("^(.*)_v(\\d+)$");
 
-    private final EsHttp http;
-    private final EsIndexBootstrap bootstrap;
-    private final EsWriteTargets targets;
-    private final SearchProperties properties;
+        /**
+         * Chỉ áp dụng giá nếu version mới hơn giá đang có trên document.
+         * Tránh giá cũ ghi đè giá mới trong quá trình reconcile.
+         */
+        private static final String PRICE_SCRIPT = "if (!ctx._source.containsKey('price_version') "
+                        + "|| ctx._source.price_version == null "
+                        + "|| ctx._source.price_version < params.version) { "
+                        + "ctx._source.price_from = params.price; "
+                        + "ctx._source.currency = params.currency; "
+                        + "ctx._source.price_version = params.version; "
+                        + "} else { ctx.op = 'none'; }";
 
-    public EsIndexAdmin(EsHttp http, EsIndexBootstrap bootstrap, EsWriteTargets targets, SearchProperties properties) {
-        this.http = http;
-        this.bootstrap = bootstrap;
-        this.targets = targets;
-        this.properties = properties;
-    }
+        private final EsHttp http;
+        private final EsIndexBootstrap bootstrap;
+        private final EsWriteTargets targets;
+        private final SearchProperties properties;
+        private final SignalStore signals;
 
-    @Override
-    public void ensureIndex() {
-        bootstrap.ensure();
-    }
-
-    @Override
-    public IndexInfo info() {
-        List<String> read = bootstrap.indicesOf(properties.readAlias());
-        List<String> write = bootstrap.indicesOf(properties.writeAlias());
-        long count = 0;
-        if (!read.isEmpty()) {
-            EsHttp.Response response = http.require(http.send(HttpMethod.GET, "/" + properties.readAlias() + "/_count"),
-                    "counting documents");
-            count = ((Number) http.json(response).get("count")).longValue();
-        }
-        return new IndexInfo(properties.readAlias(), read, properties.writeAlias(), write, count);
-    }
-
-    @Override
-    public void refresh() {
-        http.require(http.send(HttpMethod.POST, "/" + properties.readAlias() + "/_refresh"), "refreshing index");
-    }
-
-    @Override
-    public ReindexResult reindex() {
-        long started = System.nanoTime();
-        bootstrap.ensure();
-        List<String> readIndices = bootstrap.indicesOf(properties.readAlias());
-        if (readIndices.size() != 1) {
-            throw new IndexUnavailableException(
-                    "Alias " + properties.readAlias() + " must point to exactly one index, currently: " + readIndices);
-        }
-        String current = readIndices.get(0);
-        String next = nextName(current);
-
-        // Bước 1: tạo index mới. Nếu đã tồn tại thì đang có lần reindex khác: đây cũng
-        // là "khóa" chống chạy hai lần cùng lúc.
-        EsHttp.Response created = http.send(HttpMethod.PUT, "/" + next, bootstrap.mappingJson());
-        if (created.status() == 400 && created.body().contains("resource_already_exists_exception")) {
-            throw new ReindexInProgressException(next);
-        }
-        http.require(created, "creating index " + next);
-
-        long copied;
-        try {
-            // Bước 2: ghi kép
-            alias("add", next, properties.writeAlias());
-            targets.invalidate();
-            pause(); // chờ mọi bản service nhận ra danh sách ghi mới
-
-            // Bước 3: chép dữ liệu
-            copied = copy(current, next);
-
-            // Bước 4: đổi alias đọc, nguyên tử
-            http.require(http.send(HttpMethod.POST, "/_aliases", Map.of("actions", List.of(
-                    Map.of("remove", Map.of("index", current, "alias", properties.readAlias())),
-                    Map.of("add", Map.of("index", next, "alias", properties.readAlias()))))), "switching read alias");
-        } catch (RuntimeException e) {
-            cleanup(next);
-            throw e;
+        public EsIndexAdmin(EsHttp http, EsIndexBootstrap bootstrap, EsWriteTargets targets,
+                        SearchProperties properties, SignalStore signals) {
+                this.http = http;
+                this.bootstrap = bootstrap;
+                this.targets = targets;
+                this.properties = properties;
+                this.signals = signals;
         }
 
-        // Bước 5: dọn index cũ (index mới đã chạy thật, lỗi ở đây chỉ để lại rác chứ
-        // không làm hỏng gì)
-        try {
-            alias("remove", current, properties.writeAlias());
-            targets.invalidate();
-            pause();
-            http.require(http.send(HttpMethod.DELETE, "/" + current), "deleting old index " + current);
-        } catch (RuntimeException e) {
-            log.warn("Reindex completed, but cleanup of old index {} failed; manual deletion required: {}", current,
-                    e.getMessage());
+        @Override
+        public void ensureIndex() {
+                bootstrap.ensure();
         }
-        return new ReindexResult(current, next, copied, (System.nanoTime() - started) / 1_000_000);
-    }
 
-    @SuppressWarnings("unchecked")
-    private long copy(String from, String to) {
-        Map<String, Object> body = Map.of(
-                "conflicts", "proceed",
-                "source", Map.of("index", from, "size", 1000),
-                "dest", Map.of("index", to, "version_type", "external"));
-        EsHttp.Response response = http.require(
-                http.send(HttpMethod.POST, "/_reindex?wait_for_completion=true&refresh=true", body),
-                "copying data to " + to);
-        Map<String, Object> result = http.json(response);
-        Object failures = result.get("failures");
-        if (failures instanceof List<?> list && !list.isEmpty()) {
-            throw new IndexUnavailableException("Reindex failed with errors: " + list);
+        @Override
+        public IndexInfo info() {
+                List<String> read = bootstrap.indicesOf(properties.readAlias());
+                List<String> write = bootstrap.indicesOf(properties.writeAlias());
+                long count = 0;
+
+                if (!read.isEmpty()) {
+                        EsHttp.Response response = http.require(
+                                        http.send(HttpMethod.GET, "/" + properties.readAlias() + "/_count"),
+                                        "counting documents");
+                        count = ((Number) http.json(response).get("count")).longValue();
+                }
+
+                return new IndexInfo(properties.readAlias(), read, properties.writeAlias(), write, count);
         }
-        return ((Number) result.getOrDefault("created", 0)).longValue()
-                + ((Number) result.getOrDefault("updated", 0)).longValue();
-    }
 
-    private void alias(String action, String index, String alias) {
-        http.require(http.send(HttpMethod.POST, "/_aliases",
-                Map.of("actions", List.of(Map.of(action, Map.of("index", index, "alias", alias))))),
-                action + " alias " + alias);
-    }
-
-    /**
-     * Hủy lần reindex dở: bỏ index mới khỏi alias ghi và xóa nó. Cố gắng hết sức,
-     * không ném lỗi.
-     */
-    private void cleanup(String next) {
-        try {
-            alias("remove", next, properties.writeAlias());
-        } catch (RuntimeException ignored) {
-            // alias có thể chưa được gắn
+        @Override
+        public void refresh() {
+                http.require(
+                                http.send(HttpMethod.POST, "/" + properties.readAlias() + "/_refresh"),
+                                "refreshing index");
         }
-        targets.invalidate();
-        try {
-            http.send(HttpMethod.DELETE, "/" + next);
-        } catch (RuntimeException e) {
-            log.warn("Failed to delete incomplete index {}: {}", next, e.getMessage());
-        }
-    }
 
-    /**
-     * properties_v1 thành properties_v2; tên không theo mẫu thì thêm hậu tố _v2.
-     */
-    public static String nextName(String current) {
-        Matcher m = VERSIONED.matcher(current);
-        return m.matches() ? m.group(1) + "_v" + (Long.parseLong(m.group(2)) + 1) : current + "_v2";
-    }
+        @Override
+        public ReindexResult reindex() {
+                long started = System.nanoTime();
+                bootstrap.ensure();
 
-    private void pause() {
-        try {
-            Thread.sleep(properties.writeTargetsTtl().plusMillis(500).toMillis());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IndexUnavailableException("Interrupted while reindexing");
+                // 1. Xác định index hiện tại.
+                List<String> readIndices = bootstrap.indicesOf(properties.readAlias());
+                if (readIndices.size() != 1) {
+                        throw new IndexUnavailableException(
+                                        "Alias " + properties.readAlias()
+                                                        + " must point to exactly one index, currently: "
+                                                        + readIndices);
+                }
+
+                String current = readIndices.get(0);
+                String next = nextName(current);
+
+                // Write alias ban đầu phải trỏ vào đúng index hiện tại.
+                List<String> writeIndices = bootstrap.indicesOf(properties.writeAlias());
+                if (writeIndices.size() != 1 || !writeIndices.contains(current)) {
+                        throw new IndexUnavailableException(
+                                        "Write alias " + properties.writeAlias()
+                                                        + " must point only to " + current + ", currently: "
+                                                        + writeIndices);
+                }
+
+                // 2. Tạo index mới.
+                createIndex(next);
+
+                long copied;
+                boolean switched = false;
+
+                try {
+                        // 3. Bật dual-write. Write alias trỏ vào cả current và next.
+                        alias("add", next, properties.writeAlias());
+                        targets.invalidate();
+
+                        // Chờ các instance cập nhật write-target cache.
+                        pause();
+
+                        // 4. Copy dữ liệu từ index cũ sang index mới.
+                        copied = copy(current, next);
+
+                        /*
+                         * 5. Đọc toàn bộ giá mới nhất từ SignalStore sau khi copy hoàn tất.
+                         * Document lúc này đã tồn tại trong next, tránh _update trả 404
+                         * chỉ vì document chưa được copy.
+                         */
+                        reconcilePrices(next);
+
+                        // Đảm bảo giá đã được refresh trước khi chuyển read alias.
+                        refreshIndex(next);
+
+                        // 6. Chuyển read alias nguyên tử.
+                        switchReadAlias(current, next);
+                        switched = true;
+
+                } catch (RuntimeException e) {
+                        /*
+                         * Nếu request switch alias thành công ở Elasticsearch nhưng
+                         * response bị mất, kiểm tra trạng thái trước khi cleanup.
+                         */
+                        if (!switched && readAliasMayPointTo(next)) {
+                                switched = true;
+                        }
+
+                        if (!switched) {
+                                cleanup(next);
+                        } else {
+                                log.error("Read alias may already point to {}; keeping the new index", next, e);
+                        }
+                        throw e;
+                }
+
+                // 7. Gỡ index cũ khỏi write alias rồi xóa index cũ.
+                try {
+                        alias("remove", current, properties.writeAlias());
+                        targets.invalidate();
+
+                        // Chờ cache write targets hết hạn trước khi xóa index cũ.
+                        pause();
+
+                        http.require(
+                                        http.send(HttpMethod.DELETE, "/" + current),
+                                        "deleting old index " + current);
+                } catch (RuntimeException e) {
+                        log.warn("Reindex completed, but cleanup of old index {} failed: {}",
+                                        current, e.getMessage());
+                }
+
+                return new ReindexResult(current, next, copied, (System.nanoTime() - started) / 1_000_000);
         }
-    }
+
+        /**
+         * Đọc giá mới nhất từ SignalStore bằng một PIT snapshot,
+         * sau đó áp giá trực tiếp lên index đích.
+         *
+         * Không ghi qua write alias vì chỉ cần reconcile index mới
+         * trước khi chuyển read alias.
+         */
+        private void reconcilePrices(String target) {
+                List<PriceSignalEntry> entries = signals.findAllPrices();
+                int applied = 0;
+                int skipped = 0;
+
+                for (PriceSignalEntry entry : entries) {
+                        boolean found = applyPrice(target, entry.propertyId().toString(), entry.price());
+                        if (found) {
+                                applied++;
+                        } else {
+                                // Giá có thể tồn tại trước khi khách sạn được đăng hoặc property đã bị xóa.
+                                skipped++;
+                        }
+                }
+
+                log.info("Price reconciliation completed for {}: total={}, applied={}, skipped={}",
+                                target, entries.size(), applied, skipped);
+        }
+
+        /**
+         * Cập nhật giá trên một index cụ thể.
+         *
+         * @return true nếu document tồn tại và update được xử lý.
+         */
+        private boolean applyPrice(String target, String propertyId, PriceSignal price) {
+                Map<String, Object> params = Map.of(
+                                "price", price.priceFromMinor(),
+                                "currency", price.currency(),
+                                "version", price.version());
+
+                Map<String, Object> body = Map.of(
+                                "script", Map.of("lang", "painless", "source", PRICE_SCRIPT, "params", params));
+
+                EsHttp.Response response = http.send(
+                                HttpMethod.POST, "/" + target + "/_update/" + propertyId, body);
+
+                if (response.status() == 404) {
+                        return false;
+                }
+
+                http.require(response, "reconciling price for property " + propertyId);
+                return true;
+        }
+
+        /** Refresh index đích sau khi reconcile. */
+        private void refreshIndex(String index) {
+                http.require(
+                                http.send(HttpMethod.POST, "/" + index + "/_refresh"),
+                                "refreshing reindexed index " + index);
+        }
+
+        /** Chuyển read alias bằng một thao tác atomic. */
+        private void switchReadAlias(String current, String next) {
+                http.require(
+                                http.send(HttpMethod.POST, "/_aliases", Map.of("actions", List.of(
+                                                Map.of("remove", Map.of("index", current, "alias",
+                                                                properties.readAlias())),
+                                                Map.of("add", Map.of("index", next, "alias",
+                                                                properties.readAlias()))))),
+                                "switching read alias");
+        }
+
+        /**
+         * Kiểm tra read alias sau lỗi không xác định được kết quả switch.
+         * Nếu Elasticsearch không phản hồi, giữ index mới để tránh xóa nhầm.
+         */
+        private boolean readAliasMayPointTo(String index) {
+                try {
+                        return bootstrap.indicesOf(properties.readAlias()).contains(index);
+                } catch (RuntimeException e) {
+                        log.warn("Could not verify read alias after reindex failure: {}", e.getMessage());
+                        return true;
+                }
+        }
+
+        /** Copy toàn bộ document; external versioning bảo vệ bản mới hơn. */
+        @SuppressWarnings("unchecked")
+        private long copy(String from, String to) {
+                Map<String, Object> body = Map.of(
+                                "conflicts", "proceed",
+                                "source", Map.of("index", from, "size", 1000),
+                                "dest", Map.of("index", to, "version_type", "external"));
+
+                EsHttp.Response response = http.require(
+                                http.send(HttpMethod.POST, "/_reindex?wait_for_completion=true&refresh=true", body),
+                                "copying data to " + to);
+
+                Map<String, Object> result = http.json(response);
+                Object failures = result.get("failures");
+
+                if (failures instanceof List<?> list && !list.isEmpty()) {
+                        throw new IndexUnavailableException("Reindex failed with errors: " + list);
+                }
+
+                return ((Number) result.getOrDefault("created", 0)).longValue()
+                                + ((Number) result.getOrDefault("updated", 0)).longValue();
+        }
+
+        private void alias(String action, String index, String alias) {
+                http.require(
+                                http.send(HttpMethod.POST, "/_aliases",
+                                                Map.of("actions",
+                                                                List.of(Map.of(action,
+                                                                                Map.of("index", index, "alias",
+                                                                                                alias))))),
+                                action + " alias " + alias);
+        }
+
+        /** Cleanup index mới nếu reindex thất bại trước khi read alias chuyển. */
+        private void cleanup(String next) {
+                try {
+                        alias("remove", next, properties.writeAlias());
+                } catch (RuntimeException ignored) {
+                        // Có thể write alias chưa được gắn.
+                }
+
+                targets.invalidate();
+
+                try {
+                        http.send(HttpMethod.DELETE, "/" + next);
+                } catch (RuntimeException e) {
+                        log.warn("Failed to delete incomplete index {}: {}", next, e.getMessage());
+                }
+        }
+
+        /** properties_v1 -> properties_v2. */
+        public static String nextName(String current) {
+                Matcher matcher = VERSIONED.matcher(current);
+                return matcher.matches()
+                                ? matcher.group(1) + "_v" + (Long.parseLong(matcher.group(2)) + 1)
+                                : current + "_v2";
+        }
+
+        /** Chờ write-target cache hết hạn. */
+        private void pause() {
+                try {
+                        Thread.sleep(properties.writeTargetsTtl().plusMillis(500).toMillis());
+                } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IndexUnavailableException("Interrupted while reindexing");
+                }
+        }
 }
