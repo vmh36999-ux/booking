@@ -41,24 +41,33 @@ public class EsPropertyIndex implements PropertyIndex {
      */
     @Override
     public void upsert(UUID propertyId, Map<String, Object> source, long version) {
-        for (String index : targets.current()) {
-            EsHttp.Response response = http.send(HttpMethod.PUT,
-                    "/" + index + "/_doc/" + propertyId + "?version=" + version + "&version_type=external", source);
+        writeToTargets(index -> {
+            EsHttp.Response response = http.send(
+                    HttpMethod.PUT,
+                    "/" + index + "/_doc/" + propertyId
+                            + "?version=" + version
+                            + "&version_type=external",
+                    source);
+
             if (response.status() != 409) {
-                http.require(response, "reading property " + propertyId);
+                http.require(response, "upserting property " + propertyId);
             }
-        }
+        });
     }
 
     @Override
     public void delete(UUID propertyId, long version) {
-        for (String index : targets.current()) {
-            EsHttp.Response response = http.send(HttpMethod.DELETE,
-                    "/" + index + "/_doc/" + propertyId + "?version=" + version + "&version_type=external");
+        writeToTargets(index -> {
+            EsHttp.Response response = http.send(
+                    HttpMethod.DELETE,
+                    "/" + index + "/_doc/" + propertyId
+                            + "?version=" + version
+                            + "&version_type=external");
+
             if (response.status() != 404 && response.status() != 409) {
-                http.require(response, "delete hotel " + propertyId);
+                http.require(response, "deleting property " + propertyId);
             }
-        }
+        });
     }
 
     @Override
@@ -67,19 +76,63 @@ public class EsPropertyIndex implements PropertyIndex {
         params.put("price", price.priceFromMinor());
         params.put("currency", price.currency());
         params.put("version", price.version());
-        Map<String, Object> body = Map.of("script",
-                Map.of("lang", "painless", "source", PRICE_SCRIPT, "params", params));
 
-        boolean found = false;
+        Map<String, Object> body = Map.of(
+                "script",
+                Map.of(
+                        "lang", "painless",
+                        "source", PRICE_SCRIPT,
+                        "params", params));
+
+        // Lượt 1: targets đang cache.
+        boolean found = applyPriceTo(propertyId, body);
+
+        // Lượt 2: refresh targets để bắt kịp thay đổi alias.
+        targets.invalidate();
+        found |= applyPriceTo(propertyId, body);
+
+        return found;
+    }
+
+    private void writeToTargets(TargetWriter writer) {
+        // Lượt 1.
         for (String index : targets.current()) {
-            EsHttp.Response response = http.send(HttpMethod.POST, "/" + index + "/_update/" + propertyId, body);
+            writer.write(index);
+        }
+
+        // Lượt 2: ghi bù vào targets mới nhất.
+        targets.invalidate();
+
+        for (String index : targets.current()) {
+            writer.write(index);
+        }
+    }
+
+    private boolean applyPriceTo(
+            UUID propertyId,
+            Map<String, Object> body) {
+        boolean found = false;
+
+        for (String index : targets.current()) {
+            EsHttp.Response response = http.send(
+                    HttpMethod.POST,
+                    "/" + index + "/_update/" + propertyId,
+                    body);
+
             if (response.status() == 404) {
-                continue; // khách sạn chưa có trong index này: chưa cần giá
+                continue;
             }
-            http.require(response, "update price hotel" + propertyId);
+
+            http.require(response, "updating price for property " + propertyId);
             found = true;
         }
+
         return found;
+    }
+
+    @FunctionalInterface
+    private interface TargetWriter {
+        void write(String index);
     }
 
     @Override

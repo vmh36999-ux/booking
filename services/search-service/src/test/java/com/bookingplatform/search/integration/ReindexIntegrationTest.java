@@ -1,5 +1,9 @@
 package com.bookingplatform.search.integration;
 
+import com.bookingplatform.search.domain.model.PriceSignal;
+import com.bookingplatform.search.domain.port.SignalStore;
+import java.util.concurrent.atomic.AtomicReference;
+
 import static com.bookingplatform.search.support.IndexTestData.at;
 import static com.bookingplatform.search.support.IndexTestData.snapshot;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -70,6 +74,9 @@ class ReindexIntegrationTest {
 
     @Autowired
     EsHttp http;
+
+    @Autowired
+    SignalStore signals;
 
     private final List<UUID> seeded = new ArrayList<>();
 
@@ -182,6 +189,7 @@ class ReindexIntegrationTest {
         List<UUID> toRename = base.subList(30, 60);
         List<UUID> toReprice = base.subList(60, 90);
         List<UUID> brandNew = new ArrayList<>();
+        AtomicReference<Throwable> writerFailure = new AtomicReference<>();
         for (int i = 0; i < 30; i++) {
             brandNew.add(UUID.randomUUID());
         }
@@ -189,17 +197,28 @@ class ReindexIntegrationTest {
         // Luồng ghi liên tục: đăng mới, gỡ, đổi tên, đổi giá. Mỗi thao tác cách nhau
         // 25ms nên kéo dài suốt lúc reindex.
         Thread writer = new Thread(() -> {
-            int second = 1_000;
-            for (int i = 0; i < 30; i++) {
-                indexProperty.handle(snapshot(brandNew.get(i), "Brandnew " + i, "Hue", 777_000), at(second++));
-                removeProperty.handle(toUnpublish.get(i), at(second++));
-                indexProperty.handle(snapshot(toRename.get(i), "Renamed " + i, "Da Nang", 1_000_000), at(second++));
-                updatePrice.handle(new PriceChanged(toReprice.get(i), 123_000 + i, "VND", at(second)), at(second++));
-                try {
+            try {
+                int second = 1_000;
+
+                for (int i = 0; i < 30; i++) {
+                    indexProperty.handle(
+                            snapshot(brandNew.get(i), "Brandnew " + i, "Hue", 777_000),
+                            at(second++));
+
+                    removeProperty.handle(toUnpublish.get(i), at(second++));
+
+                    indexProperty.handle(
+                            snapshot(toRename.get(i), "Renamed " + i, "Da Nang", 1_000_000),
+                            at(second++));
+
+                    updatePrice.handle(
+                            new PriceChanged(toReprice.get(i), 123_000 + i, "VND", at(second)),
+                            at(second++));
+
                     Thread.sleep(25);
-                } catch (InterruptedException e) {
-                    return;
                 }
+            } catch (Throwable e) {
+                writerFailure.set(e);
             }
         });
         writer.start();
@@ -208,6 +227,24 @@ class ReindexIntegrationTest {
         ReindexResult result = reindexProperties.execute(); // chạy chồng lên luồng ghi
 
         writer.join(60_000);
+        assertThat(writer.isAlive())
+                .as("writer phải hoàn tất")
+                .isFalse();
+
+        assertThat(writerFailure.get())
+                .as("writer không được gặp exception")
+                .isNull();
+        // Xác nhận nguồn giá độc lập đã lưu đúng.
+        for (int i = 0; i < 30; i++) {
+            var signal = signals.findPrice(toReprice.get(i))
+                    .orElseThrow();
+
+            assertThat(signal.priceFromMinor())
+                    .as("SignalStore price của property " + i)
+                    .isEqualTo(123_000L + i);
+        }
+
+        admin.refresh();
         admin.refresh();
         assertThat(result.toIndex()).endsWith("_v5");
         assertThat(admin.info().readIndices()).containsExactly(result.toIndex());
