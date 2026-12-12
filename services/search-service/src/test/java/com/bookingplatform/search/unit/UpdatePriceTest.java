@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.bookingplatform.events.pricing.PriceChanged;
+import com.bookingplatform.search.application.coordination.SearchMutationLock;
 import com.bookingplatform.search.application.usecase.UpdatePrice;
 import com.bookingplatform.search.domain.model.EventVersions;
 import com.bookingplatform.search.domain.model.PriceSignal;
@@ -20,7 +21,8 @@ class UpdatePriceTest {
 
     private final PropertyIndex index = mock(PropertyIndex.class);
     private final SignalStore signals = mock(SignalStore.class);
-    private final UpdatePrice useCase = new UpdatePrice(index, signals);
+    private final SearchMutationLock mutationLock = new SearchMutationLock();
+    private final UpdatePrice useCase = new UpdatePrice(index, signals, mutationLock);
 
     private final UUID id = UUID.randomUUID();
 

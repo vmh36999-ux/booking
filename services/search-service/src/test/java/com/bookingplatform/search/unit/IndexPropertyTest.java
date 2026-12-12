@@ -15,6 +15,7 @@ import com.bookingplatform.search.domain.model.PriceSignal;
 import com.bookingplatform.search.domain.port.PropertyIndex;
 import com.bookingplatform.search.domain.port.SignalStore;
 import com.bookingplatform.search.support.IndexTestData;
+import com.bookingplatform.search.application.coordination.SearchMutationLock;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -29,8 +30,8 @@ class IndexPropertyTest {
     private final PropertyIndex index = mock(PropertyIndex.class);
     private final SignalStore signals = mock(SignalStore.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-14T03:00:00Z"), ZoneOffset.UTC);
-    private final IndexProperty useCase = new IndexProperty(index, signals, clock);
-
+    private final SearchMutationLock mutationLock = new SearchMutationLock();
+    private final IndexProperty useCase = new IndexProperty(index, signals, clock, mutationLock);
     private final UUID id = UUID.randomUUID();
     private final PropertySnapshot snapshot = IndexTestData.snapshot(id, "Sunrise Hotel", "Da Nang", 1_200_000);
     private final Instant occurredAt = IndexTestData.at(10);

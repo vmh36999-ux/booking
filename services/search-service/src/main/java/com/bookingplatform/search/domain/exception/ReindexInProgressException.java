@@ -5,8 +5,12 @@ package com.bookingplatform.search.domain.exception;
  * thành 409 REINDEX_IN_PROGRESS.
  */
 public class ReindexInProgressException extends RuntimeException {
+    public ReindexInProgressException() {
+        super("Another reindex operation is already in progress.");
+    }
+
     public ReindexInProgressException(String index) {
         super("Index " + index
-                + " already exists: another reindex may be in progress. Wait for it to finish or delete the index if abandoned.");
+                + " already exists: another reindex may be in progress.");
     }
 }
