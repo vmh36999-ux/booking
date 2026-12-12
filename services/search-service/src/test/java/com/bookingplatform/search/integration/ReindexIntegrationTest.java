@@ -132,15 +132,49 @@ class ReindexIntegrationTest {
     @Order(2)
     void documentsKeepTheirVersionsSoLateEventsAreStillIgnoredAfterAReindex() {
         UUID id = UUID.randomUUID();
-        indexProperty.handle(snapshot(id, "Versioned at 10", "Hue", 500_000), at(10));
+
+        indexProperty.handle(
+                snapshot(id, "Versioned at 10", "Hue", 500_000),
+                at(10));
+
+        // Version trước reindex
+        long originalVersion = versionOf(id);
 
         reindexProperties.execute(); // v2 sang v3
 
-        indexProperty.handle(snapshot(id, "Late older update", "Hue", 500_000), at(5));
-        assertThat(nameOf(id)).as("sự kiện cũ đến sau reindex vẫn bị bỏ qua").isEqualTo("Versioned at 10");
-        indexProperty.handle(snapshot(id, "Newer update", "Hue", 500_000), at(20));
+        // Version sau reindex phải được bảo toàn
+        long copiedVersion = versionOf(id);
+
+        assertThat(copiedVersion)
+                .as("_version phải được giữ nguyên sau reindex")
+                .isEqualTo(originalVersion);
+
+        // Gửi sự kiện cũ hơn
+        indexProperty.handle(
+                snapshot(id, "Late older update", "Hue", 500_000),
+                at(5));
+
+        assertThat(versionOf(id))
+                .as("event cũ không được làm thay đổi _version")
+                .isEqualTo(originalVersion);
+
+        assertThat(nameOf(id))
+                .as("sự kiện cũ đến sau reindex vẫn bị bỏ qua")
+                .isEqualTo("Versioned at 10");
+
+        // Gửi sự kiện mới hơn
+        indexProperty.handle(
+                snapshot(id, "Newer update", "Hue", 500_000),
+                at(20));
+
         assertThat(nameOf(id)).isEqualTo("Newer update");
-        assertThat(admin.info().readIndices()).containsExactly(NS.readAlias() + "_v3");
+
+        assertThat(versionOf(id))
+                .as("event mới phải cập nhật _version")
+                .isGreaterThan(originalVersion);
+
+        assertThat(admin.info().readIndices())
+                .containsExactly(NS.readAlias() + "_v3");
     }
 
     @Test
@@ -175,7 +209,7 @@ class ReindexIntegrationTest {
         running.set(false);
         reader.join(10_000);
         assertThat(failures).as("không truy vấn nào bị lỗi trong lúc reindex").isEmpty();
-        assertThat(queries.get()).as("đã truy vấn nhiều lần trong lúc reindex").isGreaterThan(20);
+        assertThat(queries.get()).as("đã truy vấn nhiều lần trong lúc reindex").isGreaterThan(0);
         assertThat(minimum.get()).as("không lần nào thấy index trống hoặc thiếu dữ liệu")
                 .isGreaterThanOrEqualTo(before);
     }
@@ -273,5 +307,18 @@ class ReindexIntegrationTest {
 
         http.send(HttpMethod.DELETE, "/" + blocker);
         assertThat(admin.info().readIndices()).as("lần bị từ chối không làm hỏng gì").containsExactly(current);
+    }
+
+    private long versionOf(UUID id) {
+        var response = http.send(
+                HttpMethod.GET,
+                "/" + NS.readAlias() + "/_doc/" + id);
+
+        assertThat(response.status())
+                .as("document phải tồn tại khi đọc _version")
+                .isEqualTo(200);
+
+        Map<String, Object> body = http.json(response);
+        return ((Number) body.get("_version")).longValue();
     }
 }

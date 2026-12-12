@@ -1,6 +1,7 @@
 package com.bookingplatform.search.application.usecase;
 
 import com.bookingplatform.events.pricing.PriceChanged;
+import com.bookingplatform.search.application.coordination.SearchMutationLock;
 import com.bookingplatform.search.domain.model.EventVersions;
 import com.bookingplatform.search.domain.model.PriceSignal;
 import com.bookingplatform.search.domain.port.PropertyIndex;
@@ -18,19 +19,28 @@ import org.springframework.stereotype.Service;
 public class UpdatePrice {
     private final PropertyIndex index;
     private final SignalStore signals;
+    private final SearchMutationLock mutationLock;
 
-    public UpdatePrice(PropertyIndex index, SignalStore signals) {
+    public UpdatePrice(PropertyIndex index, SignalStore signals, SearchMutationLock mutationLock) {
         this.index = index;
         this.signals = signals;
+        this.mutationLock = mutationLock;
     }
 
     public void handle(PriceChanged event, Instant occurredAt) {
-        PriceSignal signal = new PriceSignal(event.priceFromMinor(), event.currency(), EventVersions.of(occurredAt));
-        // giá cũ hơn hoặc trùng: đã xử lý rồi
-        if (!signals.savePrice(event.propertyId(), signal)) {
-            return;
+        try (SearchMutationLock.Guard ignored = mutationLock.forMutation()) {
+            PriceSignal signal = new PriceSignal(
+                    event.priceFromMinor(),
+                    event.currency(),
+                    EventVersions.of(occurredAt));
+
+            // Giá cũ hơn hoặc trùng: đã được xử lý.
+            if (!signals.savePrice(event.propertyId(), signal)) {
+                return;
+            }
+
+            // Chưa đăng thì lưu signal để lúc đăng có thể lấy lại.
+            index.applyPrice(event.propertyId(), signal);
         }
-        // chưa đăng thì bỏ qua; lúc đăng sẽ lấy giá từ SignalStore
-        index.applyPrice(event.propertyId(), signal);
     }
 }

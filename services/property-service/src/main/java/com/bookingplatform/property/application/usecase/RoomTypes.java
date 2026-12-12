@@ -3,7 +3,6 @@ package com.bookingplatform.property.application.usecase;
 import java.time.Clock;
 import java.util.UUID;
 
-import org.springframework.data.annotation.Transient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
